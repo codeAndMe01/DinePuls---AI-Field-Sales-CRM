@@ -1,0 +1,2 @@
+import {defineConfig} from '@playwright/test'
+export default defineConfig({testDir:'./tests/browser',use:{baseURL:'http://localhost:4173',viewport:{width:390,height:844},launchOptions:{executablePath:process.env.CHROMIUM_PATH||undefined,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']},permissions:['microphone']},webServer:{command:'npm run preview -- --host 127.0.0.1 --port 4173',url:'http://localhost:4173',reuseExistingServer:true}})
