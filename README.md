@@ -52,7 +52,7 @@ Create an Airtable personal access token at https://airtable.com/create/tokens. 
 
 ## 2. Set up Gemini and Web Push
 
-Create a Gemini API key at https://aistudio.google.com/apikey. Ensure your project has access to an audio-capable Flash model. The default is `gemini-3.8-flash`; override GEMINI_MODEL if your account requires another compatible model. The code uses the Gemini generateContent REST endpoint.
+Create a Gemini API key at https://aistudio.google.com/apikey. Ensure your project has access to an audio-capable Flash model. The default is `gemini-3.5-flash-lite`; override GEMINI_MODEL if your account requires another compatible model. The code uses the Gemini generateContent REST endpoint.
 
 Install dependencies using Node.js 22:
 
@@ -85,7 +85,7 @@ Open http://localhost:8888. Vite alone (`npm run dev`) previews the interface, b
 | Name | Value |
 |---|---|
 | GEMINI_API_KEY | Your Gemini key |
-| GEMINI_MODEL | gemini-3.8-flash |
+| GEMINI_MODEL | gemini-3.5-flash-lite |
 | AIRTABLE_TOKEN | Airtable personal access token |
 | AIRTABLE_BASE_ID | app… |
 | AIRTABLE_LEADS_TABLE | Leads |
@@ -164,3 +164,7 @@ Vercel Hobby cron runs only daily, so the default reminder job is run once per d
 ## v2.3 agent experience
 
 Team owners set APP_ACCESS_CODE in their hosting environment; agents use that code once per phone and never enter Airtable or Gemini credentials. The dedicated sign-in screen includes a short explanation. Review the four natural questions: café/location, person/mobile, discussion and interest, then optional next contact date. "Back to recording" keeps the visit in saved drafts without a native browser confirmation; deliberate deletion is separately confirmed inside the app. Visits history offers "New visit" for returning cafés. Repeated café/area or phone matches still append to the existing CRM record.
+
+## v2.4: record once, review once
+
+Recording release automatically calls Gemini once and opens the editable form on success. If the call fails, the recording is retained with a distinct recovery screen (retry, manual entry, or keep draft). WebM/OGG audio uploads directly; other browser formats convert to WAV. For faster extraction, use `GEMINI_MODEL=gemini-3.5-flash-lite` if supported by the Google project; an existing environment override is respected. Missing Gemini/Airtable configuration has a specific message. For a Vercel deployment, check `/api/health` and set missing variables for the deployment environment, then redeploy. Actual latency depends on Google and network conditions.

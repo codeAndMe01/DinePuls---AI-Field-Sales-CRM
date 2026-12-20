@@ -2,6 +2,12 @@ export class ApiError extends Error{constructor(public status:number,message:str
 export async function api<T>(path:string,data?:unknown):Promise<T>{const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),path==='parse'?55000:20000);let r:Response;try{r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data),credentials:'same-origin',cache:'no-store',signal:controller.signal});}catch(e){if(e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError'))throw new ApiError(504,'Request timed out. Your draft is saved; retry.');throw new ApiError(0,'Connection interrupted. Check internet and retry.')}finally{clearTimeout(timer)}let b;try{b=await r.json()}catch{throw new ApiError(r.status,r.status===504?'Server timed out. Your draft is saved; retry.':r.status===404?'Backend API is missing from this deployment. Redeploy the latest GitHub commit.':r.status>=500?'Backend is unavailable. Check deployment and server environment variables.':'Server returned an unexpected response.')}if(!r.ok)throw new ApiError(r.status,b.error||'Unable to complete request.',b);return b}
 export const toBase64=(blob:Blob)=>new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(r.error);r.readAsDataURL(blob)})
 export function vapidBytes(s:string){const b=atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4));return Uint8Array.from(b,c=>c.charCodeAt(0))}
+// Gemini supports WebM and OGG directly; avoid decoding and uploading a much larger WAV.
+export async function prepareGeminiAudio(blob:Blob):Promise<{blob:Blob;mimeType:string}>{
+ const mimeType=blob.type.split(';')[0].toLowerCase()
+ if(['audio/webm','audio/ogg','audio/wav','audio/mpeg','audio/aac','audio/flac'].includes(mimeType))return {blob,mimeType}
+ return {blob:await geminiAudio(blob),mimeType:'audio/wav'}
+}
 // Convert browser-dependent MediaRecorder containers (WebM/MP4) to PCM WAV,
 // an audio format consistently accepted by Gemini. 16 kHz mono stays under payload limits.
 export async function geminiAudio(blob:Blob):Promise<Blob>{

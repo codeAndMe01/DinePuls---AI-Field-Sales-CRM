@@ -94,3 +94,25 @@ test('Vercel web routes: session/login, health, and cron authorization',async()=
  const old=process.env.CRON_SECRET;process.env.CRON_SECRET='x'.repeat(40);
  try{assert.equal((await cron.GET(new Request(origin+'/api/reminders'))).status,401)}finally{if(old===undefined)delete process.env.CRON_SECRET;else process.env.CRON_SECRET=old}
 });
+
+test('missing Gemini configuration is identified without an upstream request',async()=>{
+ const previous=process.env.GEMINI_API_KEY,fetcher=globalThis.fetch;delete process.env.GEMINI_API_KEY;
+ try{
+  globalThis.fetch=async()=>{assert.fail('No request should be sent without credentials')};
+  const r=await parse(post('parse',{audio:'A'.repeat(44),mimeType:'audio/webm'},sessionCookie));
+  assert.equal(r.status,503);assert.match((await r.json()).error,/GEMINI_API_KEY/);
+ }finally{process.env.GEMINI_API_KEY=previous;globalThis.fetch=fetcher}
+});
+test('compressed audio and low-latency model configuration; rejects completely empty extraction',async()=>{
+ const original=globalThis.fetch,old=process.env.GEMINI_MODEL;process.env.GEMINI_MODEL='gemini-3.5-flash-lite';
+ try{
+  globalThis.fetch=async(url,opts)=>{
+   assert.match(url,/gemini-3.5-flash-lite:generateContent$/);
+   const req=JSON.parse(opts.body);assert.equal(req.contents[0].parts[0].inlineData.mimeType,'audio/webm');
+   assert.equal(req.generationConfig.thinkingConfig.thinkingLevel,'MINIMAL');
+   return Response.json({candidates:[{content:{parts:[{text:'{}'}]}}]});
+  };
+  const r=await parse(post('parse',{audio:'A'.repeat(44),mimeType:'audio/webm'},sessionCookie));
+  assert.equal(r.status,502);assert.match((await r.json()).error,/recording is saved/i);
+ }finally{globalThis.fetch=original;if(old===undefined)delete process.env.GEMINI_MODEL;else process.env.GEMINI_MODEL=old}
+});

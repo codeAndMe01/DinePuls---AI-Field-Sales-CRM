@@ -1,26 +1,26 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Mic,Settings,ArrowUpRight,Check,ChevronLeft,WifiOff,Radio,History,Plus,Square,LoaderCircle, Bell, X, Lock, CircleHelp, ArrowRight, AudioLines, CloudOff} from 'lucide-react'
-import {api,ApiError,toBase64,vapidBytes,geminiAudio} from './api'
+import {api,ApiError,toBase64,vapidBytes,prepareGeminiAudio} from './api'
 import {blank,followDate,extractedFollowDate,localDateTime,type Draft,type Lead,type SavedLead,type Timeline} from './types'
 import {readDraft,writeDraft,clearDraft,listQueued,queueDraft,removeQueued} from './storage'
 import './style.css'
 
-type Phase='idle'|'recording'|'processing'|'review'|'saved'
+type Phase='idle'|'recording'|'processing'|'recover'|'review'|'saved'
 type Panel='settings'|'history'|'signin'|null
 type Match={id:string;business:string;area:string;owner:string;phone:string}
 const timeLabel=(s:string)=>s?new Date(s).toLocaleString([],{dateStyle:'medium',timeStyle:'short'}):'No follow-up'
 function App(){
  const [phase,setPhase]=useState<Phase>('idle'),[draft,setDraft]=useState<Draft|null>(null),[online,setOnline]=useState(navigator.onLine),[auth,setAuth]=useState(false),[authChecked,setAuthChecked]=useState(false),[code,setCode]=useState(''),[error,setError]=useState(''),[panel,setPanel]=useState<Panel>(null),[busy,setBusy]=useState(false),[seconds,setSeconds]=useState(0),[duplicate,setDuplicate]=useState<Match|null>(null),[conflict,setConflict]=useState(false),[updated,setUpdated]=useState(false),[extraRecording,setExtraRecording]=useState(false),[history,setHistory]=useState<SavedLead[]>([]),[push,setPush]=useState(false),[savedName,setSavedName]=useState(''),[queued,setQueued]=useState<Draft[]>([])
  const [showCode,setShowCode]=useState(false),[codeHelp,setCodeHelp]=useState(false),[deleteConfirm,setDeleteConfirm]=useState(false),[notice,setNotice]=useState(''),[authProblem,setAuthProblem]=useState(false)
- const recorder=useRef<MediaRecorder|null>(null), stream=useRef<MediaStream|null>(null), timer=useRef<ReturnType<typeof setInterval>|null>(null), holding=useRef(false), starting=useRef(false), mounted=useRef(true), currentDraft=useRef<Draft|null>(null), activeId=useRef('')
+ const recorder=useRef<MediaRecorder|null>(null), stream=useRef<MediaStream|null>(null), timer=useRef<ReturnType<typeof setInterval>|null>(null), holding=useRef(false), starting=useRef(false), mounted=useRef(true), currentDraft=useRef<Draft|null>(null), activeId=useRef(''),parsing=useRef(false)
  const errorText=(e:unknown)=>e instanceof Error?e.message:'Something went wrong. Please retry.'
  function fail(e:unknown){if(e instanceof ApiError&&e.status===401)setAuth(false);setError(errorText(e))}
  async function persist(d:Draft){currentDraft.current=d;setDraft(d);try{await writeDraft(d)}catch{setError('Local draft could not be stored. Keep this screen open until it is saved.')}}
  async function refreshAuth(){try{await api('session');setAuth(true);setAuthProblem(false)}catch(e){setAuth(false);setAuthProblem(!(e instanceof ApiError&&e.status===401))}finally{setAuthChecked(true)}}
  useEffect(()=>{
   mounted.current=true
-  readDraft().then(d=>{if(d&&mounted.current){currentDraft.current=d;setDraft(d);setPhase('review')}}).catch(()=>setError('Offline storage is unavailable.'))
+  readDraft().then(d=>{if(d&&mounted.current){currentDraft.current=d;setDraft(d);setPhase(d.audio?'recover':'review')}}).catch(()=>setError('Offline storage is unavailable.'))
   refreshAuth()
   listQueued().then(setQueued).catch(()=>{})
   const update=()=>{setOnline(navigator.onLine);if(navigator.onLine)refreshAuth()}
@@ -28,13 +28,25 @@ function App(){
   if('serviceWorker' in navigator&&import.meta.env.PROD)navigator.serviceWorker.register('/sw.js').then(async r=>{const s=await r.pushManager?.getSubscription();setPush(!!s)}).catch(()=>{})
   return()=>{mounted.current=false;window.removeEventListener('online',update);window.removeEventListener('offline',update);stream.current?.getTracks().forEach(t=>t.stop());if(timer.current)clearInterval(timer.current)}
  },[])
- async function unlock(e:React.FormEvent){e.preventDefault();setBusy(true);setError('');try{await api('session',{code});setAuth(true);setAuthProblem(false);setCode('');setShowCode(false);setCodeHelp(false);setPanel(null);setNotice('Signed in. You can start recording.')}catch(e){fail(e)}finally{setBusy(false)}}
+ async function unlock(e:React.FormEvent){e.preventDefault();setBusy(true);setError('');try{await api('session',{code});setAuth(true);setAuthProblem(false);setCode('');setShowCode(false);setCodeHelp(false);setPanel(null);if(currentDraft.current?.audio){void parseAudio(currentDraft.current,true)}else setNotice('Signed in. You can start recording.')}catch(e){fail(e)}finally{setBusy(false)}}
  function stop(){holding.current=false;if(recorder.current?.state==='recording')recorder.current.stop();if(timer.current){clearInterval(timer.current);timer.current=null}}
- async function parseAudio(d:Draft){
-  if(!d.audio)return
-  if(!navigator.onLine||!auth){setPhase('review');setError(!navigator.onLine?'Recording saved. Connect to the internet to fill the details automatically.':'Recording saved. Sign in to fill the details automatically.');return}
-  setPhase('processing');setError('')
-  try{const wav=await geminiAudio(d.audio);const {lead,followUpLocal}=await api<{lead:Lead;followUpLocal?:string}>('parse',{audio:await toBase64(wav),mimeType:'audio/wav',localNow:localDateTime(new Date().toISOString())});const merged={...d.lead};for(const k of ['business','area','owner','phone'] as const)if(lead[k])merged[k]=lead[k];if(lead.interested!=='Unknown')merged.interested=lead.interested;if(lead.timeline!=='None'){merged.timeline=lead.timeline;merged.followUpAt=extractedFollowDate(lead.timeline,followUpLocal)}if(lead.notes&&lead.notes!==merged.notes)merged.notes=[merged.notes,lead.notes].filter(Boolean).join('\n').slice(0,1500);const out={...d,lead:merged,audio:undefined};await persist(out);if(['business','area','phone'].some(k=>merged[k as keyof Lead]!==d.lead[k as keyof Lead])){setDuplicate(null);setConflict(false)}setPhase('review')}catch(e){fail(e);setPhase('review')}
+ async function parseAudio(d:Draft,signedIn=auth){
+  if(!d.audio||parsing.current)return
+  if(!navigator.onLine||!signedIn){setPhase('recover');setError(!navigator.onLine?'You’re offline. Your recording is safe.':'Sign in to continue with your saved recording.');return}
+  parsing.current=true;setPhase('processing');setError('')
+  try{
+   const {blob,mimeType}=await prepareGeminiAudio(d.audio)
+   const {lead,followUpLocal}=await api<{lead:Lead;followUpLocal?:string}>('parse',{audio:await toBase64(blob),mimeType,localNow:localDateTime(d.visitAt||new Date().toISOString())})
+   const merged={...d.lead}
+   for(const k of ['business','area','owner','phone'] as const)if(lead[k])merged[k]=lead[k]
+   if(lead.interested!=='Unknown')merged.interested=lead.interested
+   if(lead.timeline!=='None'){merged.timeline=lead.timeline;merged.followUpAt=extractedFollowDate(lead.timeline,followUpLocal)}
+   if(lead.notes&&lead.notes!==merged.notes)merged.notes=[merged.notes,lead.notes].filter(Boolean).join('\n').slice(0,1500)
+   const out={...d,lead:merged,audio:undefined}
+   await persist(out)
+   if(['business','area','phone'].some(k=>merged[k as keyof Lead]!==d.lead[k as keyof Lead])){setDuplicate(null);setConflict(false)}
+   setPhase('review')
+  }catch(e){fail(e);setPhase('recover')}finally{parsing.current=false}
  }
  async function begin(extra=false){
   if(!auth&&navigator.onLine){setPanel('signin');setError('');return}
@@ -45,7 +57,7 @@ function App(){
   try{
    const s=await navigator.mediaDevices.getUserMedia({audio:true});stream.current=s
    if(!holding.current){s.getTracks().forEach(t=>t.stop());setError('Microphone ready. Press and hold again to record.');return}
-   const mimes=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm']
+   const mimes=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4','audio/webm']
    const mime=mimes.find(m=>MediaRecorder.isTypeSupported(m));const r=new MediaRecorder(s,mime?{mimeType:mime,audioBitsPerSecond:64000}:undefined);recorder.current=r
    const chunks:Blob[]=[];let failed=false;const previous=extra?currentDraft.current:null;activeId.current=previous?.id||crypto.randomUUID()
    r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
@@ -56,7 +68,7 @@ function App(){
     const blob=new Blob(chunks,{type:r.mimeType||chunks[0]?.type||'audio/webm'})
     if(blob.size<100){setPhase(extra?'review':'idle');setError('Hold the microphone while speaking, then release.');return}
     if(blob.size>3000000){setPhase(extra?'review':'idle');setError('Recording too large. Please record a shorter note.');return}
-    const d={...previous,id:activeId.current,lead:previous?.lead||blank(),visitAt:previous?.visitAt||new Date().toISOString(),audio:blob};await persist(d);await parseAudio(d)
+    const d={...previous,id:activeId.current,lead:previous?.lead||blank(),visitAt:previous?.visitAt||new Date().toISOString(),audio:blob};setPhase('processing');await persist(d);await parseAudio(d)
    }
    r.start(250);if(extra)setExtraRecording(true);else setPhase('recording');let n=0;timer.current=setInterval(()=>{n++;setSeconds(n);if(n>=45)stop()},1000)
   }catch(e){stream.current?.getTracks().forEach(t=>t.stop());setError('Microphone access was denied or unavailable. Use manual entry or enable permission.');setExtraRecording(false);setPhase(extra?'review':'idle')}finally{starting.current=false}
@@ -83,7 +95,7 @@ function App(){
   }catch(e){if(e instanceof ApiError&&e.status===409&&e.data.duplicate){setDuplicate((e.data.existing as Match)||null);setConflict(!!e.data.conflict);setError(e.message)}else{fail(e);await persist({...d,pending:true})}}finally{setBusy(false)}
  }
  async function openHistory(){setPanel('history');setHistory([]);setError('');setBusy(true);try{setQueued(await listQueued());if(!navigator.onLine)return;const r=await api<{leads:SavedLead[]}>('leads');setHistory(r.leads)}catch(e){fail(e)}finally{setBusy(false)}}
- async function openQueued(d:Draft){if(currentDraft.current){setError('Finish or discard the active draft before opening another.');return}await persist(d);setPanel(null);setPhase('review');setError('');setNotice('');setDeleteConfirm(false);setDuplicate(null);setConflict(false)}
+ async function openQueued(d:Draft){if(currentDraft.current){setError('Finish or discard the active draft before opening another.');return}await persist(d);setPanel(null);setError('');setNotice('');setDeleteConfirm(false);setDuplicate(null);setConflict(false);if(d.audio)void parseAudio(d);else setPhase('review')}
  async function revisit(l:SavedLead){if(currentDraft.current){setError('Finish or keep your current visit as a draft first.');return}const d={id:crypto.randomUUID(),lead:{...blank(),business:l.business||'',area:l.area||'',owner:l.owner||'',phone:l.phone||''},visitAt:new Date().toISOString()};await persist(d);setDuplicate({id:l.id,business:l.business,area:l.area,owner:l.owner,phone:l.phone});setConflict(false);setPanel(null);setNotice('');setError('');setDeleteConfirm(false);setPhase('review')}
  async function notification(enable:boolean){setBusy(true);setError('');try{
   if(!('serviceWorker'in navigator)||!('PushManager'in window)||!('Notification'in window))throw new Error('Push is not supported here. On iPhone, install Fieldvoice on your Home Screen first.')
@@ -96,7 +108,7 @@ function App(){
  }catch(e){fail(e)}finally{setBusy(false)}}
  const micActive=phase==='recording'
  return <div className="app">
-  <header className="top"><div className="brand select-none"><div className="brandmark"><AudioLines size={21}/></div><span>fieldvoice<span className="branddot">.</span></span></div><div className="top-actions"><button className="icon-btn" aria-label="Visits" onClick={openHistory}><History size={21}/></button><button className="icon-btn" aria-label="Settings" onClick={()=>{setPanel(auth?'settings':'signin');setError('')}}><Settings size={20}/></button></div></header>
+  <header className="top"><div className="brand select-none"><div className="brandmark"><AudioLines size={21}/></div><span>fieldvoice<span className="branddot">.</span></span></div><div className="top-actions"><button className="icon-btn" aria-label="Visits" disabled={phase==='processing'||phase==='recording'||extraRecording} onClick={openHistory}><History size={21}/></button><button className="icon-btn" aria-label="Settings" disabled={phase==='processing'||phase==='recording'||extraRecording} onClick={()=>{setPanel(auth?'settings':'signin');setError('')}}><Settings size={20}/></button></div></header>
   <main>
    <div className="connection"><span className={'status-dot '+(!online||authProblem?'offline':'')}/>{online?(auth?'Ready for your next visit':authChecked?(authProblem?'Connection unavailable':'Sign in once to get started'):'Connecting…'):'Offline · your visits are safe'}{!auth&&online&&authChecked&&<button className="text-link" onClick={()=>{setPanel('signin');setError('')}}>Sign in <ArrowUpRight size={14}/></button>}</div>
    {notice&&!panel&&<div className="notice" role="status"><Check size={17}/><span>{notice}</span><button aria-label="Dismiss" onClick={()=>setNotice('')}><X size={16}/></button></div>}
@@ -108,10 +120,10 @@ function App(){
     <button className="manual" onClick={()=>{void newManual()}} disabled={micActive}><Plus size={18}/> Type instead</button>
     {queued.length>0&&<button className="manual" onClick={openHistory}><CloudOff size={17}/> {queued.length} saved {queued.length===1?'draft':'drafts'}</button>}
 
-   </section>:phase==='processing'?<section className="center-state"><div className="state-icon"><LoaderCircle size={40} className="spin"/></div><h1>Making sense<br/>of your visit.</h1><p>We’re filling in your visit details. Your recording is saved if the connection drops.</p></section>:phase==='review'&&draft?<section className="review">
+   </section>:phase==='processing'?<section className="center-state"><div className="state-icon"><LoaderCircle size={40} className="spin"/></div><h1>Filling your details…</h1><p role="status">Your editable visit form will open automatically.</p></section>:phase==='recover'&&draft?<section className="center-state"><div className="state-icon"><CloudOff size={40}/></div><h1>Recording saved</h1><p>{!online?'Connect to the internet to continue.':!auth?'Sign in to continue.':'We couldn’t fill the details yet. Your voice note is safe.'}</p>{error&&<div className="alert" role="alert">{error}</div>}<button className="primary" disabled={!online||busy} onClick={()=>auth?void parseAudio(draft):setPanel('signin')}>{auth?'Try again':'Sign in to continue'} <ArrowRight size={19}/></button><button className="manual" onClick={()=>{setError('');setPhase('review')}}>Enter details manually</button><button className="manual" disabled={busy} onClick={()=>void keepDraftAndCapture()}>Keep draft & record another</button></section>:phase==='review' &&draft?<section className="review">
     <div className="section-top"><button className="back" onClick={()=>void keepDraftAndCapture()} disabled={busy||extraRecording}><ChevronLeft size={19}/> Back to recording</button><span className="small-tag"><Check size={13}/> Draft saved</span></div>
-    <h1>Check your visit</h1><p>We’ve filled in what you said. Correct anything if needed, then save.</p>
-    {draft.audio&&<div className="audio-box"><AudioLines size={23}/><div><b>Recording saved</b><small>{auth?'Tap to fill details from your voice.':'Sign in once to fill details.'}</small></div><button disabled={busy||!online} onClick={()=>auth?void parseAudio(draft):setPanel('signin')}>{auth?'Fill details':'Sign in'} <ArrowRight size={15}/></button></div>}
+    <h1>Check your visit</h1><p>Check the details, add anything missing, then save.</p>
+    {draft.audio&&<div className="audio-box"><AudioLines size={23}/><div><b>Recording saved</b><small>{auth?'AI couldn’t fill this recording. You can enter details or retry.':'Sign in once to fill details.'}</small></div><button disabled={busy||!online} onClick={()=>auth?void parseAudio(draft):setPanel('signin')}>{auth?'Retry':'Sign in'} <ArrowRight size={15}/></button></div>}
     {!draft.audio&&<button className="secondary voice-add" disabled={busy} onClick={()=>extraRecording?stop():void begin(true)}>{extraRecording?<Square size={17}/>:<Mic size={17}/>} {extraRecording?'Stop recording · '+seconds+'s':'Add something by voice'}</button>}
     <fieldset className="form-card" disabled={busy||extraRecording}>
       <div className="form-section-heading"><div><strong>Where did you go?</strong><small>Café name + area, or an existing phone number.</small></div></div>
@@ -131,9 +143,9 @@ function App(){
     <button className="primary save-visit" disabled={busy||extraRecording||conflict} onClick={()=>void save(duplicate?.id)}>{busy?<LoaderCircle className="spin" size={20}/>:<Check size={20}/>} {duplicate?'Save this visit':online?'Save visit':'Save for later'} <ArrowRight size={19}/></button>
     <div className="draft-actions">{deleteConfirm?<div className="delete-confirm"><p>Delete this unsaved visit and recording? It cannot be recovered.</p><button onClick={()=>setDeleteConfirm(false)}>Keep draft</button><button className="danger-text" onClick={()=>void discard()}>Delete draft</button></div>:<button className="danger-text" disabled={busy||extraRecording} onClick={()=>setDeleteConfirm(true)}>Delete draft</button>}</div>
    </section>:phase==='saved'?<section className="center-state"><div className="state-icon"><Check size={46}/></div><h1>{updated?'Visit added':'Visit saved'}</h1><p><b>{savedName}</b> {updated?'has a new visit in its history.':'is saved. You can move on to the next café.'}</p><button className="primary" onClick={()=>{setPhase('idle');setError('')}}><Plus size={20}/> Record next visit <ArrowRight size={18}/></button><button className="manual" onClick={openHistory}>View visits</button></section>:null}
-   {error&&!panel&&<div role="alert" className="alert"><span>{error}</span><button aria-label="Dismiss message" onClick={()=>setError('')}><X size={17}/></button></div>}
+   {error&&!panel&&phase!=='recover'&&<div role="alert" className="alert"><span>{error}</span><button aria-label="Dismiss message" onClick={()=>setError('')}><X size={17}/></button></div>}
   </main>
-  <footer><span><Lock size={13}/> Fieldvoice · v2.3</span></footer>
+  <footer><span><Lock size={13}/> Fieldvoice · v2.4</span></footer>
   {panel&&<div className="overlay" onClick={()=>setPanel(null)}><aside className="drawer" role="dialog" aria-modal="true" aria-label={panel==='signin'?'Sign in':panel==='settings'?'Settings':'Visits'} onClick={e=>e.stopPropagation()}><div className="drawer-handle"/><div className="drawer-title"><h2>{panel==='signin'?'Sign in':panel==='settings'?'Settings':'Visits'}</h2><button className="icon-btn" aria-label="Close" onClick={()=>setPanel(null)}><X size={22}/></button></div>
   {panel==='signin'?<div className="signin-panel">
     <div className="signin-symbol"><Lock size={27}/></div><h3>Welcome to Fieldvoice</h3><p>Enter the team code once on this phone. You can record visits after that without signing in again for 30 days.</p>

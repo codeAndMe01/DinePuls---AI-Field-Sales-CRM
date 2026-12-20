@@ -1,7 +1,8 @@
 import {test,expect} from '@playwright/test'
 test('mobile capture, editable confirmation, existing lead update and save',async({page})=>{
  await page.route('**/api/session',r=>r.fulfill({json:{authenticated:true}}))
- await page.route('**/api/parse',async r=>{expect(r.request().postDataJSON().mimeType).toBe('audio/wav');await r.fulfill({json:{lead:{business:'Gatherings Café',area:'Vikas Nagar',owner:'Ankit',phone:'9988776655',interested:'Yes',timeline:'Tomorrow',notes:'Call tomorrow',followUpAt:''}}})})
+ let parses=0
+ await page.route('**/api/parse',async r=>{parses++;expect(r.request().postDataJSON().mimeType).toBe('audio/webm');await r.fulfill({json:{lead:{business:'Gatherings Café',area:'Vikas Nagar',owner:'Ankit',phone:'9988776655',interested:'Yes',timeline:'Tomorrow',notes:'Call tomorrow',followUpAt:''}}})})
  let attempts=0
  await page.route('**/api/leads',r=>{attempts++;return attempts===1?r.fulfill({status:409,json:{duplicate:true,existing:{id:'recTest',business:'Gatherings Café',area:'Vikas Nagar',owner:'Ankit',phone:'9988776655'},error:'Lead already exists.'}}):r.fulfill({status:200,json:{id:'recTest',updated:true}})})
  await page.goto('/')
@@ -11,6 +12,8 @@ test('mobile capture, editable confirmation, existing lead update and save',asyn
  const mic=page.getByRole('button',{name:'Hold to speak'});await mic.hover();await page.mouse.down();await expect(page.getByText('Recording ·')).toBeVisible();await page.waitForTimeout(1200);await page.mouse.up()
  await expect(page.getByRole('heading',{name:'Check your visit'})).toBeVisible({timeout:15000})
  await expect(page.getByLabel('Café name')).toHaveValue('Gatherings Café')
+ expect(parses).toBe(1)
+ await expect(page.getByRole('button',{name:'Retry',exact:true})).toHaveCount(0)
  await page.getByLabel('Person’s name and role').fill('Ankit Kumar')
  await page.screenshot({path:'test-results/mobile-review.png',fullPage:true})
  await page.getByRole('button',{name:'Save visit',exact:true}).click()
@@ -59,4 +62,19 @@ test('sign in is separate from agent settings and closes on success',async({page
  await page.getByRole('button',{name:'Continue',exact:true}).click()
  await expect(page.getByRole('heading',{name:'Record a visit'})).toBeVisible()
  await expect(page.getByRole('dialog',{name:'Sign in'})).toHaveCount(0)
+})
+
+test('failed voice extraction is not shown as a successful empty review; retry uses saved audio',async({page})=>{
+ await page.route('**/api/session',r=>r.fulfill({json:{authenticated:true}}))
+ let attempts=0
+ await page.route('**/api/parse',r=>{attempts++;return attempts===1?r.fulfill({status:503,json:{error:'Voice AI is not configured.'}}):r.fulfill({json:{lead:{business:'Recovered Café',area:'Lucknow',owner:'',phone:'',interested:'Unknown',timeline:'None',notes:'',followUpAt:''}}})})
+ await page.goto('/')
+ await expect(page.getByText('Ready for your next visit')).toBeVisible()
+ const mic=page.getByRole('button',{name:'Hold to speak'});await mic.hover();await page.mouse.down();await expect(page.getByText('Recording ·')).toBeVisible();await page.waitForTimeout(1000);await page.mouse.up()
+ await expect(page.getByRole('heading',{name:'Recording saved'})).toBeVisible()
+ await expect(page.getByRole('heading',{name:'Check your visit'})).toHaveCount(0)
+ expect(attempts).toBe(1)
+ await page.getByRole('button',{name:'Try again'}).click()
+ await expect(page.getByLabel('Café name')).toHaveValue('Recovered Café')
+ expect(attempts).toBe(2)
 })
