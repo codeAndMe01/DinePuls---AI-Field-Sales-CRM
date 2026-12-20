@@ -84,3 +84,13 @@ test('Gemini timeout and quota return actionable errors without losing draft',as
   const quota=await parse(post('parse',audio,sessionCookie));assert.equal(quota.status,429);assert.match((await quota.json()).error,/quota/i);
  }finally{globalThis.fetch=previous}
 });
+
+test('Vercel web routes: session/login, health, and cron authorization',async()=>{
+ const sessionApi=await import('../api/session.mjs');const health=await import('../api/health.mjs');const cron=await import('../api/reminders.mjs');
+ assert.equal((await sessionApi.GET(new Request(origin+'/api/session'))).status,401);
+ const res=await sessionApi.POST(post('session',{code:process.env.APP_ACCESS_CODE}));
+ assert.equal(res.status,200);assert.match(res.headers.get('set-cookie'),/HttpOnly/);
+ const info=await (await health.GET()).json();assert.equal(info.ready,true);assert.equal(info.platform,'vercel');assert.equal(JSON.stringify(info).includes(process.env.APP_ACCESS_CODE),false);
+ const old=process.env.CRON_SECRET;process.env.CRON_SECRET='x'.repeat(40);
+ try{assert.equal((await cron.GET(new Request(origin+'/api/reminders'))).status,401)}finally{if(old===undefined)delete process.env.CRON_SECRET;else process.env.CRON_SECRET=old}
+});
